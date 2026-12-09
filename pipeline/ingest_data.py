@@ -1,5 +1,6 @@
+import click
 import pandas as pd
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text, URL
 from tqdm.auto import tqdm
 
 
@@ -33,24 +34,36 @@ parse_dates = [
 
 
 # ==================================================
-# 2. Ingestion function
+# 2. Click integration
 # ==================================================
 
-def run():
+@click.command()
+@click.option('--pg-user', default='root', help='PostgreSQL user')
+@click.option('--pg-pass', default='root', help='PostgreSQL password')
+@click.option('--pg-host', default='localhost', help='PostgreSQL host')
+@click.option('--pg-port', default=5432, type=int, help='PostgreSQL port')
+@click.option('--pg-db', default='ny_taxi', help='PostgreSQL database')
+@click.option('--year', default=2021, type=int, help='Dataset year')
+@click.option('--month', default=1, type=click.IntRange(1, 12), help='Dataset month')
+@click.option('--target-table', default='yellow_taxi_data', help='Target table')
+@click.option('--chunksize', default=100000, type=click.IntRange(min=1), help='Chunk size')
 
-    # Database configuration
-    pg_user = 'root'
-    pg_pass = 'root'
-    pg_host = 'localhost'
-    pg_port = 5432
-    pg_db = 'ny_taxi'
 
-    # Dataset configuration
-    year = 2021
-    month = 1
+# ==================================================
+# 3. Ingestion function
+# ==================================================
 
-    target_table = 'yellow_taxi_data'
-    chunksize = 100000
+def run(
+    pg_user,
+    pg_pass,
+    pg_host,
+    pg_port,
+    pg_db,
+    year,
+    month,
+    target_table,
+    chunksize
+):
 
     # Dataset URL
     prefix = (
@@ -63,11 +76,18 @@ def run():
         f'yellow_tripdata_{year}-{month:02d}.csv.gz'
     )
 
-    # Database engine
-    engine = create_engine(
-        f'postgresql+psycopg://{pg_user}:{pg_pass}'
-        f'@{pg_host}:{pg_port}/{pg_db}'
+    # Database URL
+    db_url = URL.create(
+        drivername='postgresql+psycopg',
+        username=pg_user,
+        password=pg_pass,
+        host=pg_host,
+        port=pg_port,
+        database=pg_db
     )
+
+    # Database engine
+    engine = create_engine(db_url)
 
     try:
 
@@ -136,15 +156,27 @@ def run():
             if total_rows == 0:
                 raise ValueError("No data ingested.")
 
+            # Safely quote the table name
+            quoted_table = (
+                conn.dialect.identifier_preparer
+                .quote_identifier(target_table)
+            )
+
+            # Count database rows
             database_rows = conn.execute(
                 text(
                     f'SELECT COUNT(*) '
-                    f'FROM public."{target_table}"'
+                    f'FROM public.{quoted_table}'
                 )
             ).scalar_one()
 
+            # Compare row counts
             if database_rows != total_rows:
-                raise ValueError("Row count mismatch.")
+                raise ValueError(
+                    f"Row count mismatch: "
+                    f"Expected {total_rows:,}, "
+                    f"Found {database_rows:,}"
+                )
 
         # Successful transaction
         print("\nIngestion completed successfully.")
@@ -158,7 +190,7 @@ def run():
 
 
 # ==================================================
-# 3. Entry point
+# 4. Entry point
 # ==================================================
 
 if __name__ == '__main__':
